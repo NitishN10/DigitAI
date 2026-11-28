@@ -5,17 +5,27 @@ import {
   invertCanvasColors,
   loadImageToCanvas,
 } from '../utils/digitPreprocess';
-import { predictDigit } from '../services/api';
+import { predictCanvasImage, predictUploadedFile } from '../services/api';
 import '../styles/homepage.css';
 import '../styles/predict.css';
 
 const CANVAS_SIZE = 280;
 const INITIAL_PROBS = new Array(10).fill(0);
 
+const STATUS_BADGE_MAP = {
+  accepted: { text: 'CNN CALIBRATED', cls: 'is-live' },
+  blank: { text: 'BLANK INPUT', cls: 'is-warn' },
+  invalid: { text: 'INVALID INPUT', cls: 'is-warn' },
+  rejected_ood: { text: 'UNFAMILIAR INPUT', cls: 'is-warn' },
+  uncertain: { text: 'LOW CONFIDENCE', cls: 'is-warn' },
+  error: { text: 'API OFFLINE', cls: 'is-warn' },
+};
+
 export default function PredictPage() {
   const canvasRef = useRef(null);
   const previewCanvasRef = useRef(null);
   const fileInputRef = useRef(null);
+  const uploadedFileRef = useRef(null);
   const isDrawingRef = useRef(false);
   const lastPosRef = useRef({ x: 0, y: 0 });
 
@@ -27,7 +37,6 @@ export default function PredictPage() {
   const [statusNote, setStatusNote] = useState('Draw a digit (0-9) or upload an image.');
   const [result, setResult] = useState(null);
 
-  // Initialize blank black MNIST canvas
   useEffect(() => {
     clearCanvas();
   }, []);
@@ -39,21 +48,28 @@ export default function PredictPage() {
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
 
-    const preview = previewCanvasRef.current;
-    if (preview) {
-      const pCtx = preview.getContext('2d');
-      pCtx.fillStyle = '#000000';
-      pCtx.fillRect(0, 0, 28, 28);
-    }
-
+    clear28x28Preview();
+    uploadedFileRef.current = null;
     setHasStroke(false);
     setResult(null);
     setStatusNote('Canvas cleared. Draw a digit (0-9) or upload an image.');
   }
 
+  function clear28x28Preview() {
+    const preview = previewCanvasRef.current;
+    if (!preview) return;
+    const pCtx = preview.getContext('2d');
+    pCtx.fillStyle = '#000000';
+    pCtx.fillRect(0, 0, 28, 28);
+  }
+
   function render28x28Preview(grid28x28) {
     const preview = previewCanvasRef.current;
     if (!preview) return;
+    if (!grid28x28 || grid28x28.length !== 784) {
+      clear28x28Preview();
+      return;
+    }
     const ctx = preview.getContext('2d');
     const imgData = ctx.createImageData(28, 28);
     for (let i = 0; i < 784; i++) {
@@ -85,6 +101,8 @@ export default function PredictPage() {
     const pos = getCanvasCoords(e);
     isDrawingRef.current = true;
     lastPosRef.current = pos;
+    // Canvas was manually drawn/erased, so send canvas image rather than stale upload file
+    uploadedFileRef.current = null;
 
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = tool === 'erase' ? '#000000' : '#ffffff';
@@ -131,29 +149,69 @@ export default function PredictPage() {
 
   async function handleFileSelect(file) {
     if (!file || !canvasRef.current) return;
-    if (!file.type.startsWith('image/')) {
-      setStatusNote('Please upload a valid PNG, JPG, or WEBP digit image.');
+    const validTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+    const ext = file.name.toLowerCase();
+    const looksValidExt =
+      ext.endsWith('.png') || ext.endsWith('.jpg') || ext.endsWith('.jpeg') || ext.endsWith('.webp');
+    if (!validTypes.includes(file.type) && !looksValidExt) {
+      uploadedFileRef.current = null;
+      setResult({
+        status: 'invalid',
+        accepted: false,
+        predicted_digit: null,
+        confidence: 0,
+        probabilities: INITIAL_PROBS,
+        message: 'Invalid image. Please upload a handwritten digit.',
+      });
+      setStatusNote('Invalid image. Please upload a PNG, JPG, or JPEG digit image.');
       return;
     }
+
     try {
-      const { inverted } = await loadImageToCanvas(file, canvasRef.current);
+      uploadedFileRef.current = file;
+      const { inverted, blank } = await loadImageToCanvas(file, canvasRef.current);
+      if (blank) {
+        setHasStroke(false);
+        clear28x28Preview();
+        setResult({
+          status: 'blank',
+          accepted: false,
+          predicted_digit: null,
+          confidence: 0,
+          probabilities: INITIAL_PROBS,
+          message: 'Invalid image. Please upload a handwritten digit.',
+        });
+        setStatusNote('Invalid image. Uploaded image appears blank or lacks contrast.');
+        return;
+      }
+
       const { grid28x28, hasInk } = extractMnistGrid(canvasRef.current);
       setHasStroke(hasInk);
       render28x28Preview(grid28x28);
       setResult(null);
       setStatusNote(
         inverted
-          ? `Loaded "${file.name}" (auto-inverted light background). Click PREDICT >.`
+          ? `Loaded "${file.name}" (light background normalized). Click PREDICT >.`
           : `Loaded "${file.name}". Click PREDICT >.`
       );
-    } catch (err) {
-      setStatusNote(err.message || 'Could not load image.');
+    } catch {
+      uploadedFileRef.current = null;
+      setResult({
+        status: 'invalid',
+        accepted: false,
+        predicted_digit: null,
+        confidence: 0,
+        probabilities: INITIAL_PROBS,
+        message: 'Invalid image. Please upload a handwritten digit.',
+      });
+      setStatusNote('Invalid image. Please upload a handwritten digit.');
     }
   }
 
   function handleInvert() {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    uploadedFileRef.current = null;
     invertCanvasColors(canvas);
     const { grid28x28, hasInk } = extractMnistGrid(canvas);
     setHasStroke(hasInk);
@@ -165,28 +223,58 @@ export default function PredictPage() {
   async function handlePredict() {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const { hasInk, grid28x28 } = extractMnistGrid(canvas);
-    render28x28Preview(grid28x28);
 
-    if (!hasInk) {
-      setHasStroke(false);
-      setStatusNote('No ink detected. Draw a digit or upload an image first.');
-      return;
+    // Client-side pre-check prevents sending empty drawings to the CNN
+    if (!uploadedFileRef.current) {
+      const localPrep = extractMnistGrid(canvas);
+      render28x28Preview(localPrep.grid28x28);
+      if (!localPrep.hasInk) {
+        setHasStroke(false);
+        setResult({
+          status: 'blank',
+          accepted: false,
+          predicted_digit: null,
+          confidence: 0,
+          probabilities: INITIAL_PROBS,
+          message: localPrep.message,
+        });
+        setStatusNote(localPrep.message);
+        return;
+      }
     }
 
     setIsPredicting(true);
-    setStatusNote('Running 28x28 preprocessing and inference...');
-    const prediction = await predictDigit(grid28x28);
+    setStatusNote('Preprocessing 28×28 input and running calibrated CNN inference...');
+
+    const prediction = uploadedFileRef.current
+      ? await predictUploadedFile(uploadedFileRef.current)
+      : await predictCanvasImage(canvas.toDataURL('image/png'), 'canvas');
+
+    if (prediction.preprocessed_28x28) {
+      render28x28Preview(prediction.preprocessed_28x28);
+    } else if (prediction.status === 'blank' || prediction.status === 'invalid') {
+      clear28x28Preview();
+    }
+
     setResult(prediction);
     setIsPredicting(false);
-    setStatusNote(
-      prediction.source === 'cnn-api'
-        ? 'Prediction returned by FastAPI CNN model.'
-        : 'Stage 2 local preview inference active (Stage 4 CNN connects via /api/predict).'
-    );
+    setStatusNote(prediction.message || 'Inference complete.');
   }
 
-  const probabilities = result ? result.probabilities : INITIAL_PROBS;
+  const isAccepted = Boolean(result && result.accepted);
+  const probabilities = isAccepted && Array.isArray(result.probabilities)
+    ? result.probabilities
+    : INITIAL_PROBS;
+
+  const badge = result
+    ? STATUS_BADGE_MAP[result.status] || { text: 'CNN LIVE', cls: 'is-live' }
+    : { text: 'CNN READY', cls: 'is-live' };
+
+  const confidenceSubText = !result
+    ? 'Awaiting input'
+    : isAccepted
+      ? 'Calibrated softmax confidence'
+      : result.message;
 
   return (
     <div className="page-viewport">
@@ -204,7 +292,9 @@ export default function PredictPage() {
             <h1 className="predict-title">
               Draw or upload a <span className="headline-orange">handwritten digit.</span>
             </h1>
-            <p className="predict-subtitle">{statusNote}</p>
+            <p className={`predict-subtitle ${result && !isAccepted ? 'is-warning' : ''}`}>
+              {statusNote}
+            </p>
           </div>
 
           <div className="predict-grid">
@@ -315,27 +405,23 @@ export default function PredictPage() {
             <div className="predict-output-panel">
               <div className="panel-bar">
                 <span className="panel-tag">MODEL OUTPUT · CLASSES 0–9</span>
-                <span className="source-badge">
-                  {result?.source === 'cnn-api' ? 'CNN LIVE' : 'STAGE 2 PREVIEW'}
-                </span>
+                <span className={`source-badge ${badge.cls}`}>{badge.text}</span>
               </div>
 
               <div className="prediction-summary">
                 <div className="predicted-digit-box">
                   <span className="summary-label">PREDICTED</span>
                   <span className="predicted-digit-value">
-                    {result ? result.predicted_digit : '—'}
+                    {isAccepted ? result.predicted_digit : '—'}
                   </span>
                 </div>
 
                 <div className="confidence-box">
                   <span className="summary-label">CONFIDENCE SCORE</span>
                   <span className="confidence-value">
-                    {result ? `${(result.confidence * 100).toFixed(1)}%` : '0.0%'}
+                    {isAccepted ? `${(result.confidence * 100).toFixed(1)}%` : '0.0%'}
                   </span>
-                  <span className="confidence-sub">
-                    {result ? 'Top softmax probability' : 'Awaiting input'}
-                  </span>
+                  <span className="confidence-sub">{confidenceSubText}</span>
                 </div>
 
                 <div className="mnist-preview-box">
@@ -352,7 +438,7 @@ export default function PredictPage() {
               <div className="probability-list" aria-label="Confidence distribution">
                 {probabilities.map((prob, digit) => {
                   const pct = (prob * 100).toFixed(1);
-                  const isTop = result && result.predicted_digit === digit;
+                  const isTop = isAccepted && result.predicted_digit === digit;
                   return (
                     <div
                       key={digit}

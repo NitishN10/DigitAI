@@ -1,12 +1,9 @@
-import { estimateDigitLocal } from '../utils/digitPreprocess';
-import { BASELINE_ANALYTICS } from '../data/baselineAnalytics';
-
 const API_BASES = ['/api', 'http://127.0.0.1:8000/api'];
 
 async function postJsonWithFallback(path, body) {
   for (const base of API_BASES) {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
+    const timeoutId = setTimeout(() => controller.abort(), 4500);
     try {
       const res = await fetch(`${base}${path}`, {
         method: 'POST',
@@ -25,10 +22,31 @@ async function postJsonWithFallback(path, body) {
   return null;
 }
 
+async function postFormWithFallback(path, formData) {
+  for (const base of API_BASES) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(`${base}${path}`, {
+        method: 'POST',
+        body: formData,
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch {
+      clearTimeout(timeoutId);
+    }
+  }
+  return null;
+}
+
 async function getJsonWithFallback(path) {
   for (const base of API_BASES) {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2500);
+    const timeoutId = setTimeout(() => controller.abort(), 3000);
     try {
       const res = await fetch(`${base}${path}`, { signal: controller.signal });
       clearTimeout(timeoutId);
@@ -43,32 +61,63 @@ async function getJsonWithFallback(path) {
 }
 
 /**
- * Send a normalized 28x28 pixel grid to the FastAPI CNN backend when available.
- * Falls back to local preview inference if the backend server is offline.
+ * Send raw canvas PNG image to FastAPI so canvas drawings and uploads use the exact same
+ * backend MNIST preprocessing, calibration, and OOD rejection pipeline.
  */
-export async function predictDigit(grid28x28) {
-  const data = await postJsonWithFallback('/predict', { pixels: grid28x28 });
-  if (
-    data &&
-    typeof data.predicted_digit === 'number' &&
-    Array.isArray(data.probabilities) &&
-    data.probabilities.length === 10
-  ) {
+export async function predictCanvasImage(imageBase64, sourceKind = 'canvas') {
+  const data = await postJsonWithFallback('/predict', {
+    image_base64: imageBase64,
+    source: sourceKind,
+  });
+
+  if (!data) {
     return {
-      ...data,
-      source: 'cnn-api',
+      status: 'error',
+      accepted: false,
+      predicted_digit: null,
+      confidence: 0,
+      probabilities: new Array(10).fill(0),
+      preprocessed_28x28: null,
+      message: 'Backend inference server is unreachable. Start FastAPI on port 8000.',
+      source: 'offline',
     };
   }
 
   return {
-    ...estimateDigitLocal(grid28x28),
-    source: 'stage2-local',
+    ...data,
+    source: 'cnn-api',
   };
 }
 
 /**
- * Fetch CNN evaluation metrics from FastAPI GET /api/analytics when available.
- * Falls back to Stage 3 baseline MNIST metrics if the backend server is offline.
+ * Send an uploaded image file (PNG/JPG/JPEG/WEBP) directly to FastAPI /api/predict-image.
+ */
+export async function predictUploadedFile(file) {
+  const formData = new FormData();
+  formData.append('file', file);
+  const data = await postFormWithFallback('/predict-image', formData);
+
+  if (!data) {
+    return {
+      status: 'error',
+      accepted: false,
+      predicted_digit: null,
+      confidence: 0,
+      probabilities: new Array(10).fill(0),
+      preprocessed_28x28: null,
+      message: 'Backend inference server is unreachable. Start FastAPI on port 8000.',
+      source: 'offline',
+    };
+  }
+
+  return {
+    ...data,
+    source: 'cnn-api',
+  };
+}
+
+/**
+ * Fetch real CNN evaluation metrics from FastAPI GET /api/analytics.
  */
 export async function fetchAnalytics() {
   const data = await getJsonWithFallback('/analytics');
@@ -78,6 +127,5 @@ export async function fetchAnalytics() {
       source: 'cnn-api',
     };
   }
-
-  return BASELINE_ANALYTICS;
+  return null;
 }

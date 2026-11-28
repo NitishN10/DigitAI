@@ -28,6 +28,10 @@
   color: #7c7c84;
 }
 
+.predict-subtitle.is-warning {
+  color: var(--accent-orange);
+}
+
 .predict-grid {
   display: grid;
   grid-template-columns: minmax(300px, 1fr) minmax(320px, 1.08fr);
@@ -69,6 +73,11 @@
   color: #22d3ee;
   border: 1px solid #164e63;
   padding: 3px 8px;
+}
+
+.source-badge.is-warn {
+  color: var(--accent-orange);
+  border-color: rgba(255, 77, 28, 0.45);
 }
 
 .tool-switch {
