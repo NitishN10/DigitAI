@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+frontend/dist/
+.venv/
+__pycache__/
+*.pyc
+
+# Model artifacts
+backend/ml/*.h5
+backend/ml/*.keras
+
+# Environment & OS
+.env
+.DS_Store

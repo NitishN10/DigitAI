@@ -1,0 +1,1 @@
+"""DigitAI FastAPI backend package."""
